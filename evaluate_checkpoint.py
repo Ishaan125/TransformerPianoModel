@@ -7,14 +7,19 @@ from load_model import load_model
 from train import MidiDataset, collate_fn
 
 
-def evaluate_checkpoint(checkpoint_path: str = "checkpoint.pth", batch_size: int = 64, device: str | None = None):
+def evaluate_checkpoint(checkpoint_path: str = "checkpoint.pth", batch_size: int = 64, device: str | None = None, split: str = "auto"):
     if device is None:
         device = "cuda" if torch.cuda.is_available() else "cpu"
 
     data_dir = Path("Training Data")
-    test_exists = (data_dir / "X_test.npy").exists() and (data_dir / "y_test.npy").exists()
 
-    split = "test" if test_exists else "train"
+    if split == "auto":
+        test_exists = (data_dir / "X_test.npy").exists() and (data_dir / "y_test.npy").exists()
+        split = "test" if test_exists else "train"
+
+    if split not in {"train", "test"}:
+        raise ValueError("split must be one of: auto, train, test")
+
     ds = MidiDataset(data_dir, split=split)
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False, collate_fn=collate_fn)
 
@@ -50,6 +55,7 @@ if __name__ == "__main__":
     parser.add_argument("--checkpoint", type=str, default="checkpoint.pth", help="Path to checkpoint file")
     parser.add_argument("--batch-size", type=int, default=64, help="Evaluation batch size")
     parser.add_argument("--device", type=str, default=None, help="Device to use, e.g. cpu or cuda")
+    parser.add_argument("--split", type=str, default="auto", choices=["auto", "train", "test"], help="Which split to evaluate: auto, train, or test")
     args = parser.parse_args()
 
-    evaluate_checkpoint(checkpoint_path=args.checkpoint, batch_size=args.batch_size, device=args.device)
+    evaluate_checkpoint(checkpoint_path=args.checkpoint, batch_size=args.batch_size, device=args.device, split=args.split)
