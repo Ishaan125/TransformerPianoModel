@@ -81,6 +81,16 @@ pip install torch --index-url https://download.pytorch.org/whl/cpu
    
    Training saves checkpoints as `checkpoint.pth` (or `checkpoint_epoch_X.pth`).
 
+### Resume Training
+
+Resume from an existing checkpoint for 10 additional epochs, writing to a separate file so the original checkpoint remains untouched:
+
+```powershell
+python train.py --resume checkpoint.pth --epochs 10 --save-path checkpoint_finetuned.pth
+```
+
+The model and optimizer states, saved epoch, and model hyperparameters are restored. Use `--lr 1e-5` to override the saved learning rate. If the checkpoint has no optimizer state, training resumes from its model weights with a fresh optimizer.
+
 4. **Generate Music**:
    ```powershell
    python main.py --generate --checkpoint checkpoint.pth --seed 60 62 64 65 67 --gen-steps 200

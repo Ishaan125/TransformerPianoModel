@@ -108,8 +108,8 @@ def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument('--data-dir', type=str, default='Training Data', help='Directory containing preprocessed arrays (X.npy/y.npy) or preprocessed training data (defaults to "Training Data")')
     p.add_argument('--batch-size', type=int, default=64)
-    p.add_argument('--epochs', type=int, default=30) # DEFAULT = 30
-    p.add_argument('--lr', type=float, default=1e-4)
+    p.add_argument('--epochs', type=int, default=30, help='Number of epochs; additional epochs when resuming')
+    p.add_argument('--lr', type=float, default=None, help='Learning rate; overrides the checkpoint value when resuming (default: 1e-4 for new training)')
     p.add_argument('--d-model', type=int, default=256)
     p.add_argument('--nhead', type=int, default=8)
     p.add_argument('--nlayers', type=int, default=4)
@@ -121,6 +121,7 @@ def parse_args():
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--save-path', type=str, default='checkpoint.pth')
     p.add_argument('--save-every', type=int, default=1)
+    p.add_argument('--resume', type=str, default=None, help='Resume training from a saved checkpoint')
     return p.parse_args()
 
 
@@ -181,17 +182,78 @@ def train_main():
         test_loader = DataLoader(Subset(ds_full, test_idx), batch_size=args.batch_size, shuffle=False, collate_fn=collate_fn)
         vocab_size = ds_full.vocab_size
 
+    checkpoint = None
+    checkpoint_hparams = {}
+    start_epoch = 1
+    if args.resume:
+        resume_path = Path(args.resume)
+        if not resume_path.is_file():
+            raise FileNotFoundError(f"Resume checkpoint not found: {resume_path}")
+        checkpoint = torch.load(resume_path, map_location=device)
+        if 'model_state' not in checkpoint:
+            raise KeyError(f"Checkpoint {resume_path} does not contain 'model_state'")
+        checkpoint_hparams = checkpoint.get('hparams', {})
+        start_epoch = int(checkpoint.get('epoch', 0)) + 1
+
+        checkpoint_vocab_size = checkpoint_hparams.get('vocab_size')
+        if checkpoint_vocab_size is not None and int(checkpoint_vocab_size) != vocab_size:
+            raise ValueError(
+                f"Checkpoint vocab size ({checkpoint_vocab_size}) does not match "
+                f"dataset vocab size ({vocab_size})"
+            )
+        checkpoint_seq_len = checkpoint_hparams.get('seq_len')
+        if checkpoint_seq_len is not None and int(checkpoint_seq_len) != ds_full.X.shape[1]:
+            raise ValueError(
+                f"Checkpoint expects sequences of length {checkpoint_seq_len}, but "
+                f"the dataset contains sequences of length {ds_full.X.shape[1]}"
+            )
+
+    d_model = checkpoint_hparams.get('d_model', args.d_model)
+    nhead = checkpoint_hparams.get('nhead', args.nhead)
+    nlayers = checkpoint_hparams.get('nlayers', args.nlayers)
+    ffn_dim = checkpoint_hparams.get('ffn_dim', args.ffn_dim)
+    dropout = checkpoint_hparams.get('dropout', args.dropout)
+    seq_len = checkpoint_hparams.get('seq_len', args.seq_len)
+
     # Build model
-    model = TransformerNextNoteModel(vocab_size=vocab_size, d_model=args.d_model, nhead=args.nhead, nlayers=args.nlayers, dim_feedforward=args.ffn_dim, dropout=args.dropout)
+    model = TransformerNextNoteModel(
+        vocab_size=vocab_size,
+        d_model=d_model,
+        nhead=nhead,
+        nlayers=nlayers,
+        dim_feedforward=ffn_dim,
+        dropout=dropout,
+    )
     model.to(device)
 
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr if args.lr is not None else 1e-4)
+    if checkpoint is not None:
+        model.load_state_dict(checkpoint['model_state'])
+        optimizer_state = checkpoint.get('opt_state', checkpoint.get('optimizer_state'))
+        if optimizer_state is not None:
+            optimizer.load_state_dict(optimizer_state)
+        else:
+            print('Checkpoint has no optimizer state; continuing with a fresh optimizer.')
+        if args.lr is not None:
+            for param_group in optimizer.param_groups:
+                param_group['lr'] = args.lr
+        print(f'Resumed from {args.resume} at epoch {start_epoch - 1}')
+
     ce_loss = nn.CrossEntropyLoss()
     mse_loss = nn.MSELoss()
 
-    best_val = float('inf')
+    same_checkpoint_path = (
+        checkpoint is not None
+        and Path(args.resume).resolve() == Path(args.save_path).resolve()
+    )
+    best_val = (
+        checkpoint.get('best_val', float('inf'))
+        if same_checkpoint_path
+        else float('inf')
+    )
+    end_epoch = start_epoch + args.epochs - 1
 
-    for epoch in range(1, args.epochs + 1):
+    for epoch in range(start_epoch, end_epoch + 1):
         model.train()
         total_loss = 0.0
         total_count = 0
@@ -226,7 +288,7 @@ def train_main():
 
         avg_train_loss = total_loss / total_count
         t1 = time.time()
-        print(f'Epoch {epoch}/{args.epochs} — train_loss: {avg_train_loss:.4f} — time: {t1-t0:.1f}s')
+        print(f'Epoch {epoch}/{end_epoch} — train_loss: {avg_train_loss:.4f} — time: {t1-t0:.1f}s')
 
         # validation
         if val_loader is not None:
@@ -264,14 +326,15 @@ def train_main():
                     'epoch': epoch,
                     'model_state': model.state_dict(),
                     'opt_state': optimizer.state_dict(),
+                    'best_val': best_val,
                     'hparams': {
                         'vocab_size': int(vocab_size),
-                        'd_model': args.d_model,
-                        'nhead': args.nhead,
-                        'nlayers': args.nlayers,
-                        'ffn_dim': args.ffn_dim,
-                        'dropout': args.dropout,
-                        'seq_len': args.seq_len,
+                        'd_model': d_model,
+                        'nhead': nhead,
+                        'nlayers': nlayers,
+                        'ffn_dim': ffn_dim,
+                        'dropout': dropout,
+                        'seq_len': seq_len,
                     }
                 }, args.save_path)
                 print(f'  Saved best checkpoint to {args.save_path}')
@@ -282,14 +345,15 @@ def train_main():
                 'epoch': epoch,
                 'model_state': model.state_dict(),
                 'opt_state': optimizer.state_dict(),
+                'best_val': best_val,
                 'hparams': {
                     'vocab_size': int(vocab_size),
-                    'd_model': args.d_model,
-                    'nhead': args.nhead,
-                    'nlayers': args.nlayers,
-                    'ffn_dim': args.ffn_dim,
-                    'dropout': args.dropout,
-                    'seq_len': args.seq_len,
+                    'd_model': d_model,
+                    'nhead': nhead,
+                    'nlayers': nlayers,
+                    'ffn_dim': ffn_dim,
+                    'dropout': dropout,
+                    'seq_len': seq_len,
                 }
             }, args.save_path)
             print(f'  Saved checkpoint to {args.save_path}')
