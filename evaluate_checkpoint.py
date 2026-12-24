@@ -11,7 +11,6 @@ def evaluate_checkpoint(
     checkpoint_path: str = "checkpoint.pth",
     batch_size: int = 64,
     device: str | None = None,
-    split: str = "auto",
     data_dir: str = "Training Data",
     seq_length: int = 20,
 ):
@@ -19,15 +18,7 @@ def evaluate_checkpoint(
         device = "cuda" if torch.cuda.is_available() else "cpu"
 
     data_dir = Path(data_dir)
-
-    if split == "auto":
-        test_exists = (data_dir / "X_test.npy").exists() and (data_dir / "y_test.npy").exists()
-        split = "test" if test_exists else "train"
-
-    if split not in {"train", "test"}:
-        raise ValueError("split must be one of: auto, train, test")
-
-    ds = MidiDataset(data_dir, split=split)
+    ds = MidiDataset(data_dir, split="train")
     if ds.X.ndim != 2:
         raise ValueError(
             f"Expected X data to have shape (samples, {seq_length}), "
@@ -35,11 +26,11 @@ def evaluate_checkpoint(
         )
     if ds.X.shape[1] != seq_length:
         raise ValueError(
-            f"Expected {seq_length} input notes, but {split} data contains "
+            f"Expected {seq_length} input notes, but train data contains "
             f"{ds.X.shape[1]} notes per sequence"
         )
     if len(ds) == 0:
-        raise ValueError(f"{split} split contains no evaluation sequences")
+        raise ValueError("train split contains no evaluation sequences")
 
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False, collate_fn=collate_fn)
 
@@ -63,7 +54,6 @@ def evaluate_checkpoint(
 
     acc = correct / total if total > 0 else 0.0
     print(f"Checkpoint: {checkpoint_path}")
-    print(f"Split used: {split}")
     print(f"Pattern: {seq_length} input notes -> 1 next-note pitch")
     print(f"Evaluation sequences: {len(ds)}")
     print(f"Accuracy: {acc:.4f} ({acc * 100:.2f}%)")
@@ -77,7 +67,6 @@ if __name__ == "__main__":
     parser.add_argument("--checkpoint", type=str, default="checkpoint.pth", help="Path to checkpoint file")
     parser.add_argument("--batch-size", type=int, default=64, help="Evaluation batch size")
     parser.add_argument("--device", type=str, default=None, help="Device to use, e.g. cpu or cuda")
-    parser.add_argument("--split", type=str, default="auto", choices=["auto", "train", "test"], help="Which split to evaluate: auto, train, or test")
     parser.add_argument("--data-dir", type=str, default="Training Data", help="Directory containing the X/y NumPy arrays")
     parser.add_argument("--seq-length", type=int, default=20, help="Number of input notes per prediction")
     args = parser.parse_args()
@@ -86,7 +75,6 @@ if __name__ == "__main__":
         checkpoint_path=args.checkpoint,
         batch_size=args.batch_size,
         device=args.device,
-        split=args.split,
         data_dir=args.data_dir,
         seq_length=args.seq_length,
     )
