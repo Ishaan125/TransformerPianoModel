@@ -6,14 +6,8 @@ from torch.utils.data import DataLoader
 from load_model import load_model
 from train import MidiDataset, collate_fn
 
-
-def evaluate_checkpoint(
-    checkpoint_path: str = "checkpoint.pth",
-    batch_size: int = 64,
-    device: str | None = None,
-    data_dir: str = "Training Data",
-    seq_length: int = 20,
-):
+def evaluate_checkpoint(checkpoint_path: str = "checkpoint.pth", batch_size: int = 64,
+        device: str | None = None, data_dir: str = "Training Data", seq_length: int = 20):
     if device is None:
         device = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -59,7 +53,6 @@ def evaluate_checkpoint(
     print(f"Accuracy: {acc:.4f} ({acc * 100:.2f}%)")
     return acc
 
-
 if __name__ == "__main__":
     import argparse
 
@@ -71,10 +64,5 @@ if __name__ == "__main__":
     parser.add_argument("--seq-length", type=int, default=20, help="Number of input notes per prediction")
     args = parser.parse_args()
 
-    evaluate_checkpoint(
-        checkpoint_path=args.checkpoint,
-        batch_size=args.batch_size,
-        device=args.device,
-        data_dir=args.data_dir,
-        seq_length=args.seq_length,
-    )
+    evaluate_checkpoint(checkpoint_path=args.checkpoint, batch_size=args.batch_size,
+        device=args.device, data_dir=args.data_dir, seq_length=args.seq_length)

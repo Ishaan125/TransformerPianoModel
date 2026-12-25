@@ -1,5 +1,4 @@
 import torch
-import numpy as np
 from model import TransformerNextNoteModel
 
 def load_model(checkpoint_path, device='cuda' if torch.cuda.is_available() else 'cpu', override_hparams=None):
@@ -11,7 +10,10 @@ def load_model(checkpoint_path, device='cuda' if torch.cuda.is_available() else 
     d_model = hparams.get('d_model', 256)
     nhead = hparams.get('nhead', 8)
     nlayers = hparams.get('nlayers', 4)
-    model = TransformerNextNoteModel(vocab_size=vocab_size, d_model=d_model, nhead=nhead, nlayers=nlayers)
+    ffn_dim = hparams.get('ffn_dim', 1024)
+    dropout = hparams.get('dropout', 0.1)
+    model = TransformerNextNoteModel(vocab_size=vocab_size, d_model=d_model,
+        nhead=nhead, nlayers=nlayers, dim_feedforward=ffn_dim, dropout=dropout)
     model.load_state_dict(ckpt['model_state'])
     model.to(device)
     model.eval()

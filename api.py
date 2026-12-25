@@ -1,9 +1,9 @@
-from fastapi import FastAPI, HTTPException, BackgroundTasks
-from fastapi.concurrency import asynccontextmanager
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
-from typing import AsyncIterator, AsyncIterator, List, Optional, Dict, Any
+from typing import AsyncIterator, List, Optional, Dict, Any
+from contextlib import asynccontextmanager
 import io
 import os
 import torch
@@ -15,18 +15,8 @@ import asyncio
 import logging
 from mangum import Mangum
 
-app = FastAPI(title="Piano AI Generation API")
-handler = Mangum(app)
 logger = logging.getLogger("piano_api")
 logging.basicConfig(level=logging.INFO)
-
-# CORS (if you serve from browser/another host)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["POST", "GET", "OPTIONS"],
-    allow_headers=["*"],
-)
 
 # Model cache: mapping checkpoint_path -> { model, device, loaded_at }
 MODEL_CACHE: Dict[str, Dict[str, Any]] = {}
@@ -34,7 +24,6 @@ MODEL_CACHE: Dict[str, Dict[str, Any]] = {}
 CACHE_LOCK = asyncio.Lock()
 # Default checkpoint path (optional). Set via env to avoid hardcoding.
 DEFAULT_CHECKPOINT: Optional[str] = os.getenv("DEFAULT_CHECKPOINT")
-
 
 class GenRequest(BaseModel):
     seed: List[int] = Field(..., description="Seed pitch tokens (ints)")
@@ -52,11 +41,9 @@ class GenRequest(BaseModel):
             raise ValueError("seed must be a non-empty list of integer tokens")
         return v
 
-
 class LoadRequest(BaseModel):
     checkpoint: str
     device: Optional[str] = Field(None, description="Explicit device to load model on (e.g. 'cuda' or 'cpu'). If omitted, server chooses.)")
-
 
 def _select_device(requested: Optional[str]) -> torch.device:
     if requested:
@@ -65,7 +52,6 @@ def _select_device(requested: Optional[str]) -> torch.device:
             return torch.device("cuda")
         return torch.device("cpu")
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
 
 def _to_midi_bytes(generated, vel_norm=True, min_dur=0.02):
     pm = pretty_midi.PrettyMIDI()
@@ -95,7 +81,6 @@ def _to_midi_bytes(generated, vel_norm=True, min_dur=0.02):
     bio.seek(0)
     return bio
 
-
 async def _load_checkpoint_to_cache(checkpoint: str, device: torch.device, warmup: bool = True):
     """Load a checkpoint into MODEL_CACHE. Blocking model load runs in a thread."""
     p = Path(checkpoint).expanduser()
@@ -116,22 +101,28 @@ async def _load_checkpoint_to_cache(checkpoint: str, device: torch.device, warmu
             logger.debug("Warmup generation failed for %s", cp, exc_info=True)
     return entry
 
-
 @asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[dict]:
-    """Optionally preload a default checkpoint on startup.
-    To enable, set the `DEFAULT_CHECKPOINT` variable at top of file or export an environment variable and modify this file accordingly.
-    """
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Optionally preload the configured default checkpoint on startup."""
     if DEFAULT_CHECKPOINT:
         device = _select_device(None)
         await _load_checkpoint_to_cache(DEFAULT_CHECKPOINT, device, warmup=True)
         logger.info("Preloaded default checkpoint %s on %s", DEFAULT_CHECKPOINT, device)
+    yield
 
+app = FastAPI(title="Piano AI Generation API", lifespan=lifespan)
+handler = Mangum(app)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["POST", "GET", "OPTIONS"],
+    allow_headers=["*"],
+)
 
 @app.get("/health")
 async def health():
     return {"ok": True, "cuda_available": torch.cuda.is_available()}
-
 
 @app.get("/status")
 async def status():
@@ -139,9 +130,8 @@ async def status():
         loaded = {k: {"device": str(v["device"]), "loaded_at": v["loaded_at"]} for k, v in MODEL_CACHE.items()}
     return {"cuda_available": torch.cuda.is_available(), "loaded_checkpoints": loaded}
 
-
 @app.post("/load")
-async def load_checkpoint(req: LoadRequest, background_tasks: BackgroundTasks):
+async def load_checkpoint(req: LoadRequest):
     p = Path(req.checkpoint).expanduser()
     if not p.exists():
         raise HTTPException(status_code=400, detail=f"checkpoint file not found: {p}")
@@ -150,21 +140,18 @@ async def load_checkpoint(req: LoadRequest, background_tasks: BackgroundTasks):
     await _load_checkpoint_to_cache(cp, device, warmup=True)
     return {"ok": True, "checkpoint": cp, "device": str(device)}
 
-
 @app.post("/unload")
 async def unload_checkpoint(checkpoint: str):
     cp = str(Path(checkpoint).expanduser())
     async with CACHE_LOCK:
         if cp in MODEL_CACHE:
-            # attempt to free CUDA memory if on gpu
             entry = MODEL_CACHE.pop(cp)
-            model = entry.get("model")
-            if model is not None:
-                del model
+            uses_cuda = entry["device"].type == "cuda"
+            del entry
+            if uses_cuda and torch.cuda.is_available():
                 torch.cuda.empty_cache()
             return {"ok": True, "unloaded": cp}
     raise HTTPException(status_code=404, detail="checkpoint not loaded")
-
 
 @app.post("/generate")
 async def generate(req: GenRequest):
@@ -177,7 +164,7 @@ async def generate(req: GenRequest):
         else:
             # if only one model is cached, use it; otherwise require explicit checkpoint
             if len(MODEL_CACHE) == 1:
-                cp, entry = next(iter(MODEL_CACHE.items()))
+                entry = next(iter(MODEL_CACHE.values()))
             else:
                 entry = None
     if entry is None:
@@ -211,7 +198,6 @@ async def generate(req: GenRequest):
 
     headers = {"X-Gen-Time": f"{elapsed:.3f}", "Content-Disposition": f'attachment; filename="{safe_name}"'}
     return StreamingResponse(midi_bytes, media_type="audio/midi", headers=headers)
-
 
 @app.get("/generate/info")
 async def generate_info():

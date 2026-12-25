@@ -36,10 +36,10 @@ class MidiDataset(Dataset):
 
         self.X = torch.from_numpy(np.load(X_path)).long()
         self.y = torch.from_numpy(np.load(y_path)).long()
-        self.X_vel = torch.from_numpy(np.load(vel_path)).float()
-        self.X_dur = torch.from_numpy(np.load(dur_path)).float()
-        self.y_vel = torch.from_numpy(np.load(y_vel_path)).float() 
-        self.y_dur = torch.from_numpy(np.load(y_dur_path)).float()
+        self.X_vel = torch.from_numpy(np.load(vel_path)).float() if vel_path.is_file() else None
+        self.X_dur = torch.from_numpy(np.load(dur_path)).float() if dur_path.is_file() else None
+        self.y_vel = torch.from_numpy(np.load(y_vel_path)).float() if y_vel_path.is_file() else None
+        self.y_dur = torch.from_numpy(np.load(y_dur_path)).float() if y_dur_path.is_file() else None
 
         # infer vocab
         self.vocab_size = int(self.X.max().item() + 1)
@@ -116,7 +116,7 @@ def parse_args():
     p.add_argument('--ffn-dim', type=int, default=1024)
     p.add_argument('--dropout', type=float, default=0.1)
     p.add_argument('--device', type=str, default='cuda' if torch.cuda.is_available() else 'cpu')
-    p.add_argument('--seq-len', type=int, default=20)
+    p.add_argument('--seq-len', type=int, default=None, help='Expected input sequence length (default: inferred from data)')
     p.add_argument('--val-frac', type=float, default=0.1)
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--save-path', type=str, default='checkpoint.pth')
@@ -151,6 +151,12 @@ def train_main():
     # Load dataset (single X.npy/y.npy expected) and split indices if no separate test files
     ds_full = MidiDataset(data_dir, split='train')
     N = len(ds_full)
+    data_seq_len = ds_full.X.shape[1]
+    if args.seq_len is not None and args.seq_len != data_seq_len:
+        raise ValueError(
+            f"Requested sequence length {args.seq_len} does not match "
+            f"dataset sequence length {data_seq_len}"
+        )
     print(f'Loaded dataset with {N} sequences, vocab_size={ds_full.vocab_size}')
 
     # If explicit test file exists, the user can pass separate data_dir with test files or use preprocess to produce X_test.npy
@@ -213,7 +219,7 @@ def train_main():
     nlayers = checkpoint_hparams.get('nlayers', args.nlayers)
     ffn_dim = checkpoint_hparams.get('ffn_dim', args.ffn_dim)
     dropout = checkpoint_hparams.get('dropout', args.dropout)
-    seq_len = checkpoint_hparams.get('seq_len', args.seq_len)
+    seq_len = checkpoint_hparams.get('seq_len', data_seq_len)
 
     # Build model
     model = TransformerNextNoteModel(
